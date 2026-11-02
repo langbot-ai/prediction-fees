@@ -1,0 +1,267 @@
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import {
+  FeeError,
+  type FeeTable,
+  _setTable,
+  feePerContract,
+  kalshiFee,
+  kalshiFeeLevels,
+  kalshiRate,
+  polymarketCategories,
+  polymarketFee,
+  polymarketFeeLevels,
+  polymarketRate,
+  table,
+} from "../src/index";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const SHARED = join(here, "..", "..", "fees.json");
+const EMBEDDED = join(here, "..", "src", "fees.json");
+
+function firstEffective(venue: "kalshi" | "polymarket"): string {
+  return table().venues[venue].schedule[0]!.effective;
+}
+
+function dayBefore(iso: string): string {
+  const d = new Date(`${iso}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() - 1);
+  return d.toISOString().slice(0, 10);
+}
+
+describe("the table", () => {
+  it.skipIf(!existsSync(SHARED))("embedded copy is byte-identical to the shared fees.json", () => {
+    expect(readFileSync(EMBEDDED).equals(readFileSync(SHARED))).toBe(true);
+    expect(table()).toEqual(JSON.parse(readFileSync(SHARED, "utf8")));
+  });
+
+  it("returns a copy", () => {
+    const t = table();
+    t.venues.kalshi.schedule[0]!.taker = "9";
+    expect(kalshiRate()).toBe(0.07);
+  });
+
+  it("is sorted by effective date", () => {
+    for (const venue of Object.values(table().venues)) {
+      const days = venue.schedule.map((e) => e.effective);
+      expect(days).toEqual([...days].sort());
+      expect(new Set(days).size).toBe(days.length);
+    }
+  });
+});
+
+describe("kalshi", () => {
+  it.each([
+    [0.5, 1, 0.02], // 0.0175 rounds up to 2 cents
+    [0.5, 100, 1.75], // exactly 1.75, no round-up
+    [0.5, 10, 0.18], // 0.175
+    [0.01, 1, 0.01], // 0.000693
+    [0.99, 1, 0.01],
+    [0.01, 100, 0.07], // 0.0693
+    [0.99, 100, 0.07],
+    [0.3, 1, 0.02], // 0.0147
+    [0.3, 3, 0.05], // 0.0441
+    [0.25, 4, 0.06], // 0.0525
+    [0.1, 7, 0.05], // 0.0441
+    [0.37, 1000, 16.32], // 16.317
+  ])("taker %s x %s = %s", (p, c, fee) => {
+    expect(kalshiFee(p, c)).toBe(fee);
+  });
+
+  it.each([
+    [0.5, 1, 0.01], // 0.004375
+    [0.5, 100, 0.44], // 0.4375
+    [0.5, 400, 1.75],
+    [0.01, 1, 0.01],
+    [0.2, 50, 0.14],
+  ])("maker %s x %s = %s", (p, c, fee) => {
+    expect(kalshiFee(p, c, { maker: true })).toBe(fee);
+  });
+
+  it("maker rate is a quarter of taker", () => {
+    expect(kalshiRate({ maker: true })).toBe(0.0175);
+    expect(kalshiRate()).toBe(0.07);
+  });
+
+  it.each([0, 1, "0", "1", "1.00"])("price %s costs nothing", (p) => {
+    expect(kalshiFee(p, 100)).toBe(0);
+  });
+
+  it("zero contracts cost nothing", () => {
+    expect(kalshiFee(0.5, 0)).toBe(0);
+    expect(kalshiFeeLevels([])).toBe(0);
+  });
+
+  it.each([-0.01, 1.01, 2, "1.5", Number.NaN, Number.POSITIVE_INFINITY, "abc", "", "."])("rejects price %s", (p) => {
+    expect(() => kalshiFee(p, 1)).toThrow(FeeError);
+  });
+
+  it("rejects bad sizes, rates and types", () => {
+    expect(() => kalshiFee(0.5, -1)).toThrow(FeeError);
+    expect(() => kalshiFee(0.5, 1, { rate: -0.1 })).toThrow(FeeError);
+    expect(() => kalshiFee(true as unknown as number, 1)).toThrow(TypeError);
+  });
+
+  it("strings, exponents and floats agree", () => {
+    expect(kalshiFee("0.37", "1000")).toBe(16.32);
+    expect(kalshiFee("3.7e-1", "1e3")).toBe(16.32);
+  });
+
+  it("float noise does not round up", () => {
+    // 0.07 * 100 * 0.1 * 0.9 * 100 is 63.00000000000002 in floats; a naive ceil charges 0.64
+    expect(kalshiFee(0.1, 100)).toBe(0.63);
+    expect(kalshiFee(0.05, 400)).toBe(1.33);
+    expect(kalshiFee(0.2, 25)).toBe(0.28);
+    expect(kalshiFee(0.2, 50, { maker: true })).toBe(0.14);
+    expect(kalshiFee(0.1, 400, { maker: true })).toBe(0.63);
+  });
+
+  it("multi-level executions round once", () => {
+    expect(
+      kalshiFeeLevels([
+        [0.01, 1],
+        [0.01, 1],
+        [0.01, 1],
+      ]),
+    ).toBe(0.01);
+    expect(kalshiFee(0.01, 1) * 3).toBe(0.03);
+    expect(
+      kalshiFeeLevels([
+        [0.5, 1],
+        [0.4, 1],
+      ]),
+    ).toBe(0.04);
+    expect(
+      kalshiFeeLevels([
+        [0.45, 10],
+        [0.46, 20],
+        [0.48, 5],
+      ]),
+    ).toBe(0.61);
+  });
+
+  it("multiplier and rate override", () => {
+    expect(kalshiFee(0.5, 100, { maker: true, multiplier: 0 })).toBe(0);
+    expect(kalshiFee(0.5, 100, { maker: true, multiplier: 2 })).toBe(0.88);
+    expect(kalshiFee(0.5, 100, { rate: "0.035" })).toBe(0.88);
+  });
+});
+
+describe("dates", () => {
+  it("uses the entry in force", () => {
+    const first = firstEffective("kalshi");
+    expect(kalshiRate({ asOf: first })).toBe(0.07);
+    expect(kalshiRate({ asOf: `${first}T15:30:00Z` })).toBe(0.07);
+    expect(kalshiRate({ asOf: new Date("2030-01-01T00:00:00Z") })).toBe(0.07);
+    expect(kalshiFee(0.5, 100, { asOf: "2026-11-03" })).toBe(1.75);
+  });
+
+  it("refuses a date before the table unless a rate is given", () => {
+    const before = dayBefore(firstEffective("kalshi"));
+    expect(() => kalshiFee(0.5, 1, { asOf: before })).toThrow(/before/);
+    expect(kalshiFee(0.5, 1, { asOf: before, rate: 0.07 })).toBe(0.02);
+  });
+
+  it("reads date-times in UTC", () => {
+    const first = firstEffective("kalshi");
+    // 20:00 the evening before in New York is already the effective day in UTC
+    const evening = new Date(`${dayBefore(first)}T20:00:00-04:00`);
+    expect(kalshiRate({ asOf: evening })).toBe(0.07);
+    expect(() => kalshiRate({ asOf: new Date(evening.getTime() - 5 * 3600_000) })).toThrow(FeeError);
+  });
+
+  it("rejects bad dates", () => {
+    expect(() => kalshiRate({ asOf: "yesterday" })).toThrow(FeeError);
+    expect(() => kalshiRate({ asOf: "2026-02-30" })).toThrow(FeeError);
+    expect(() => kalshiRate({ asOf: new Date("nope") })).toThrow(FeeError);
+  });
+
+  it("selects among several entries", () => {
+    const fake: FeeTable = table();
+    fake.venues.kalshi.schedule = [
+      { effective: "2025-01-01", taker: "0.07", maker: "0.0175" },
+      { effective: "2026-01-01", taker: "0.05", maker: "0" },
+    ];
+    const prev = _setTable(fake);
+    try {
+      expect(kalshiFee(0.5, 100, { asOf: "2025-12-31" })).toBe(1.75);
+      expect(kalshiFee(0.5, 100, { asOf: "2026-01-01" })).toBe(1.25);
+      expect(kalshiFee(0.5, 100)).toBe(1.25);
+      expect(kalshiFee(0.5, 100, { maker: true, asOf: "2026-06-01" })).toBe(0);
+    } finally {
+      _setTable(prev);
+    }
+  });
+});
+
+describe("polymarket", () => {
+  it("charges takers by category", () => {
+    expect(polymarketFee(0.5, 100, { category: "crypto" })).toBe(1.75);
+    expect(polymarketFee(0.5, 100, { category: "sports" })).toBe(1.25);
+    expect(polymarketFee(0.5, 100, { category: "Politics" })).toBe(1);
+    expect(polymarketFee(0.5, 100, { category: "geopolitics" })).toBe(0);
+  });
+
+  it("rounds up to 0.0001", () => {
+    expect(polymarketFee(0.01, 1, { category: "crypto" })).toBe(0.0007);
+    expect(polymarketFee(0.33, 3, { category: "finance" })).toBe(0.0266);
+  });
+
+  it("makers pay nothing", () => {
+    expect(polymarketFee(0.5, 100, { maker: true })).toBe(0);
+    expect(polymarketFee(0.5, 100, { category: "crypto", maker: true })).toBe(0);
+    expect(polymarketRate("crypto", { maker: true })).toBe(0);
+  });
+
+  it("needs a category or a rate", () => {
+    expect(() => polymarketFee(0.5, 1)).toThrow(/category/);
+    expect(() => polymarketFee(0.5, 1, { category: "astrology" })).toThrow(/unknown/);
+    expect(polymarketFee(0.5, 100, { rate: "0.03" })).toBe(0.75);
+  });
+
+  it("levels, bounds and dates", () => {
+    expect(
+      polymarketFeeLevels(
+        [
+          [0.5, 10],
+          [0.51, 10],
+        ],
+        { category: "crypto" },
+      ),
+    ).toBe(0.35);
+    expect(polymarketFee(1, 100, { category: "crypto" })).toBe(0);
+    expect(polymarketFee(0, 100, { category: "crypto" })).toBe(0);
+    expect(() => polymarketFee(1.2, 1, { category: "crypto" })).toThrow(FeeError);
+    expect(polymarketCategories()).toContain("geopolitics");
+    expect(() => polymarketFee(0.5, 1, { category: "crypto", asOf: dayBefore(firstEffective("polymarket")) })).toThrow(
+      FeeError,
+    );
+  });
+});
+
+describe("helpers", () => {
+  it("feePerContract is unrounded", () => {
+    expect(feePerContract(0.5, 0.07)).toBe(0.0175);
+    expect(feePerContract("0.01", "0.07")).toBe(0.000693);
+  });
+});
+
+// Same grid the Python package checks against Langbot's simulator: every cent price and a spread
+// of counts, against an independent integer-cents implementation.
+describe("grid", () => {
+  it("matches integer arithmetic on every cent price", () => {
+    for (let n = 0; n <= 100; n++) {
+      for (const c of [1, 2, 3, 5, 7, 10, 13, 25, 50, 99, 100, 101, 250, 400, 1000, 9999]) {
+        // taker: 7 · c · n · (100 − n) / 10^4 cents; maker: 175 · c · n · (100 − n) / 10^6 cents
+        const t = BigInt(7 * c * n * (100 - n));
+        const m = BigInt(175 * c * n * (100 - n));
+        const takerCents = Number((t + 9999n) / 10000n);
+        const makerCents = Number((m + 999999n) / 1000000n);
+        expect(kalshiFee(n / 100, c)).toBe(takerCents / 100);
+        expect(kalshiFee(n / 100, c, { maker: true })).toBe(makerCents / 100);
+      }
+    }
+  });
+});

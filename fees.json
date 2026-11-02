@@ -1,0 +1,45 @@
+{
+  "schema": 1,
+  "updated": "2026-11-01",
+  "venues": {
+    "kalshi": {
+      "formula": "rate * multiplier * contracts * price * (1 - price)",
+      "rounding": { "increment": "0.01", "direction": "up", "scope": "execution" },
+      "schedule": [
+        {
+          "effective": "2026-07-07",
+          "taker": "0.07",
+          "maker": "0.0175",
+          "source": "https://kalshi.com/docs/kalshi-fee-schedule.pdf",
+          "note": "Taker 0.07 is well established. The maker 0.0175 coefficient and the 2026-07-07 effective date come from secondary sources quoting the schedule; the PDF could not be fetched on 2026-11-01. Rates are for fee multiplier 1; many series charge makers nothing (multiplier 0) and combos carry maker multiplier 2."
+        }
+      ]
+    },
+    "polymarket": {
+      "formula": "rate * shares * price * (1 - price)",
+      "rounding": { "increment": "0.0001", "direction": "up", "scope": "execution" },
+      "schedule": [
+        {
+          "effective": "2026-07-10",
+          "maker": "0",
+          "taker": {
+            "crypto": "0.07",
+            "sports": "0.05",
+            "economics": "0.05",
+            "culture": "0.05",
+            "weather": "0.05",
+            "other": "0.05",
+            "combos": "0.05",
+            "finance": "0.04",
+            "politics": "0.04",
+            "mentions": "0.04",
+            "tech": "0.04",
+            "geopolitics": "0"
+          },
+          "source": "https://docs.polymarket.com",
+          "note": "Taker-only category coefficients as read on 2026-11-01; 2026-07-10 is the date of the last change in the published timeline (sports 0.03 to 0.05). Earlier periods are not tabulated. Maker rebates (a share of taker fees, paid daily) are not modelled. Rounding up to 0.0001 USDC follows Langbot's paper lab and is not confirmed against Polymarket's docs."
+        }
+      ]
+    }
+  }
+}
