@@ -2,7 +2,9 @@
  * Trading fees for Kalshi and Polymarket, computed exactly.
  *
  * Kalshi charges `rate · multiplier · C · P · (1 − P)` per order execution, rounded up to the next
- * cent; Polymarket charges `rate · C · P · (1 − P)` on takers, rounded up to 0.0001 USDC. Rates come
+ * cent, and charges makers only on series whose `fee_type` has maker fees; Polymarket charges
+ * `rate · C · P · (1 − P)` on takers (the market's own rate, or its category's), rounded to 5
+ * decimals (0.00001 USDC), and pays makers a rebate of `share · rate · C · P · (1 − P)`. Rates come
  * from a dated schedule (`fees.json`, identical to the Python package's copy).
  *
  * Arithmetic is exact (decimal fractions held as BigInt), so there is no float error in the
@@ -10,7 +12,7 @@
  */
 import FEES from "./fees.json";
 
-export const VERSION = "0.1.0";
+export const VERSION = "0.2.0";
 
 /** A price, size or rate: a number, or a decimal string such as "0.07". */
 export type Num = number | string;
@@ -24,10 +26,15 @@ export interface KalshiOptions {
   maker?: boolean;
   /** Price at the schedule in force on this day. Default: the latest entry. */
   asOf?: AsOf;
-  /** The series fee multiplier: 1 for most series, 0 for makers on series without maker fees, 2 for combo makers. */
+  /** The series `fee_multiplier` (taker and maker): 1 for most series, some 0.5 or 0. */
   multiplier?: Num;
   /** Override the schedule's coefficient. */
   rate?: Num;
+  /**
+   * The series `fee_type` (`GET /series/{ticker}`). A maker fill on a series without maker fees
+   * (`quadratic`) costs 0; without it makers are charged.
+   */
+  feeType?: string;
 }
 
 export interface PolymarketOptions {
@@ -36,8 +43,33 @@ export interface PolymarketOptions {
   /** Maker fill (makers pay 0). */
   maker?: boolean;
   asOf?: AsOf;
-  /** The market's own coefficient; replaces `category`. */
+  /** The market's own coefficient (its `feeSchedule.rate`); replaces `category`. */
   rate?: Num;
+}
+
+export interface RebateOptions {
+  /** The market's category (case-insensitive), for whichever of `rate` / `rebateShare` is not given. */
+  category?: string;
+  asOf?: AsOf;
+  /** The market's own taker coefficient (`feeSchedule.rate`). */
+  rate?: Num;
+  /** The market's own rebate share (`feeSchedule.rebateRate`). */
+  rebateShare?: Num;
+}
+
+/** A Polymarket Gamma `/markets` row, the fee fields only. */
+export interface GammaMarketFees {
+  feesEnabled?: boolean | null;
+  feeType?: string | null;
+  feeSchedule?: { rate?: Num | null; rebateRate?: Num | null; [k: string]: unknown } | null;
+  [k: string]: unknown;
+}
+
+export interface MarketTerms {
+  rate: number;
+  rebateShare: number;
+  /** "market": the market's own feeSchedule (or feesEnabled=false); "category": its feeType's table entry. */
+  source: "market" | "category";
 }
 
 export interface FeeTable {
@@ -47,16 +79,21 @@ export interface FeeTable {
     kalshi: {
       formula: string;
       rounding: { increment: string; direction: string; scope: string };
+      series: { source: string; maker_fee_types: string[]; rule: string };
       schedule: Array<{ effective: string; taker: string; maker: string; source?: string; note?: string }>;
     };
     polymarket: {
       formula: string;
       rounding: { increment: string; direction: string; scope: string };
+      rebate_formula?: string;
+      market?: { source: string; rule: string };
       schedule: Array<{
         effective: string;
         maker: string;
         taker: Record<string, string>;
+        rebate?: Record<string, string>;
         source?: string;
+        rebate_source?: string;
         note?: string;
       }>;
     };
@@ -175,14 +212,18 @@ function curve(levels: Iterable<Level>, sizeName: string): Dec {
   return total;
 }
 
-/** Round `raw` up to the venue's increment; returns the fee as a number of dollars. */
-function roundUp(raw: Dec, venue: "kalshi" | "polymarket"): number {
-  const inc = parse(TABLE.venues[venue].rounding.increment, "increment");
+/**
+ * Round `raw` to the venue's increment in the venue's direction (Kalshi up to the cent, Polymarket
+ * down to 0.00001); returns the fee as a number of dollars.
+ */
+function roundFee(raw: Dec, venue: "kalshi" | "polymarket"): number {
+  const rounding = TABLE.venues[venue].rounding;
+  const inc = parse(rounding.increment, "increment");
   if (raw.n <= 0n) return 0;
-  // steps = ceil(raw / inc) = ceil((raw.n · 10^inc.s) / (inc.n · 10^raw.s))
+  // steps = ceil|floor(raw / inc) = ceil|floor((raw.n · 10^inc.s) / (inc.n · 10^raw.s))
   const num = raw.n * pow10(inc.s);
   const den = inc.n * pow10(raw.s);
-  const steps = (num + den - 1n) / den;
+  const steps = rounding.direction === "down" ? num / den : (num + den - 1n) / den;
   return toNumber({ n: steps * inc.n, s: inc.s });
 }
 
@@ -235,6 +276,30 @@ export function kalshiRate(opts: { maker?: boolean; asOf?: AsOf } = {}): number 
   return toNumber(parse(opts.maker ? e.maker : e.taker, "rate"));
 }
 
+/** The Kalshi series `fee_type` values that charge makers (`GET /series/{ticker}`). */
+export function kalshiMakerFeeTypes(): string[] {
+  return [...TABLE.venues.kalshi.series.maker_fee_types];
+}
+
+/**
+ * Whether a series with this `fee_type` charges makers. `undefined` / `null` (unknown) is true,
+ * the conservative side; `quadratic` is false.
+ */
+export function kalshiChargesMakers(feeType?: string | null): boolean {
+  if (feeType === undefined || feeType === null) return true;
+  return TABLE.venues.kalshi.series.maker_fee_types.includes(feeType.trim());
+}
+
+/**
+ * `[taker, maker]` multipliers of a series from its `fee_type` and `fee_multiplier`:
+ * `kalshiMultipliers("quadratic", 1)` is `[1, 0]`.
+ */
+export function kalshiMultipliers(feeType?: string | null, feeMultiplier?: Num | null): [number, number] {
+  const m =
+    feeMultiplier === undefined || feeMultiplier === null ? 1 : toNumber(nonNegative(feeMultiplier, "fee_multiplier"));
+  return [m, kalshiChargesMakers(feeType) ? m : 0];
+}
+
 /**
  * Kalshi's fee in dollars on one order execution that filled at several `[price, contracts]`
  * levels. The curve is summed over the levels and rounded up to the cent once.
@@ -246,8 +311,9 @@ export function kalshiFeeLevels(levels: Iterable<Level>, opts: KalshiOptions = {
     const e = entry("kalshi", opts.asOf);
     rate = parse(opts.maker ? e.maker : e.taker, "rate");
   }
-  const m = nonNegative(opts.multiplier ?? 1, "multiplier");
-  return roundUp(mul(mul(rate, m), curve(levels, "contracts")), "kalshi");
+  let m = nonNegative(opts.multiplier ?? 1, "multiplier");
+  if (opts.maker && opts.feeType !== undefined && !kalshiChargesMakers(opts.feeType)) m = ZERO;
+  return roundFee(mul(mul(rate, m), curve(levels, "contracts")), "kalshi");
 }
 
 /** Kalshi's fee in dollars on `contracts` filled at `price` in one execution. `kalshiFee(0.5, 100)` is 1.75. */
@@ -280,7 +346,11 @@ export function polymarketRate(category: string, opts: { maker?: boolean; asOf?:
   return toNumber(polymarketRateDec(category, opts.maker, opts.asOf));
 }
 
-/** Polymarket's fee in USDC on one execution over `[price, shares]` levels, rounded up to 0.0001. */
+/**
+ * Polymarket's fee in USDC on one execution over `[price, shares]` levels, rounded to 5 decimals
+ * (down: anything below 0.00001 USDC is 0). Give the market's own `rate` (its `feeSchedule.rate`;
+ * older sports markets carry 0.03) or its `category`.
+ */
 export function polymarketFeeLevels(levels: Iterable<Level>, opts: PolymarketOptions = {}): number {
   let rate: Dec;
   if (opts.rate !== undefined) rate = nonNegative(opts.rate, "rate");
@@ -288,7 +358,7 @@ export function polymarketFeeLevels(levels: Iterable<Level>, opts: PolymarketOpt
   else if (opts.category === undefined) {
     throw new FeeError("polymarket fees depend on the market category: pass category or rate");
   } else rate = polymarketRateDec(opts.category, false, opts.asOf);
-  return roundUp(mul(rate, curve(levels, "shares")), "polymarket");
+  return roundFee(mul(rate, curve(levels, "shares")), "polymarket");
 }
 
 /** Polymarket's fee in USDC on `shares` filled at `price` in one execution. */
@@ -302,4 +372,79 @@ export function polymarketFee(price: Num, shares: Num, opts: PolymarketOptions =
 export function feePerContract(p: Num, rate: Num): number {
   const pd = price(p);
   return toNumber(mul(nonNegative(rate, "rate"), mul(pd, oneMinus(pd))));
+}
+
+// --------------------------------------------------------------------------- Polymarket rebates
+
+function rebateShareDec(category: string, asOf: AsOf | undefined): Dec {
+  const shares = entry("polymarket", asOf).rebate ?? {};
+  const key = category.trim().toLowerCase();
+  const r = shares[key];
+  if (r === undefined) {
+    throw new FeeError(
+      `unknown Polymarket category ${JSON.stringify(category)}; known: ${Object.keys(shares).join(", ")} (or pass rebateShare with the market's own feeSchedule.rebateRate)`,
+    );
+  }
+  return parse(r, "rebate_share");
+}
+
+/** The share of taker fees Polymarket pays back to makers in `category` on `asOf`. */
+export function polymarketRebateShare(category: string, opts: { asOf?: AsOf } = {}): number {
+  return toNumber(rebateShareDec(category, opts.asOf));
+}
+
+function feeCategory(feeType: unknown): string | undefined {
+  if (typeof feeType !== "string" || feeType.length === 0) return undefined;
+  const head = feeType.trim().toLowerCase().split("_", 1)[0]!;
+  return head in entry("polymarket", undefined).taker ? head : undefined;
+}
+
+/**
+ * The fee terms of one Gamma `/markets` row: its own `feeSchedule` (`rate`, `rebateRate`) when
+ * present, 0 when `feesEnabled` is false, else the category its `feeType` names
+ * (`politics_fees` → politics). Throws `FeeError` when the row says neither.
+ */
+export function polymarketMarketTerms(market: GammaMarketFees, opts: { asOf?: AsOf } = {}): MarketTerms {
+  if (market.feesEnabled === false) return { rate: 0, rebateShare: 0, source: "market" };
+  const cat = feeCategory(market.feeType);
+  const fs = market.feeSchedule && typeof market.feeSchedule === "object" ? market.feeSchedule : {};
+  const rebateRate = fs.rebateRate;
+  const share =
+    rebateRate !== undefined && rebateRate !== null
+      ? toNumber(nonNegative(rebateRate, "rebateRate"))
+      : cat !== undefined
+        ? toNumber(rebateShareDec(cat, opts.asOf))
+        : 0;
+  if (fs.rate !== undefined && fs.rate !== null) {
+    return { rate: toNumber(nonNegative(fs.rate, "rate")), rebateShare: share, source: "market" };
+  }
+  if (cat !== undefined) {
+    return { rate: toNumber(polymarketRateDec(cat, false, opts.asOf)), rebateShare: share, source: "category" };
+  }
+  throw new FeeError("the market has no feeSchedule and no known feeType: pass category or rate");
+}
+
+/**
+ * The maker rebate in USDC earned by one maker execution over `[price, shares]` levels:
+ * `rebateShare × rate × Σ C·P·(1−P)`. Each market's daily pool is the rebate share of its taker
+ * fees, split pro rata by fee-equivalent, so a maker's rebate is exactly the share of its own
+ * fee-equivalent. Not rounded (paid daily in aggregate; the $1 minimum payout is not modelled).
+ */
+export function polymarketRebateLevels(levels: Iterable<Level>, opts: RebateOptions = {}): number {
+  let rate: Dec;
+  if (opts.rate !== undefined) rate = nonNegative(opts.rate, "rate");
+  else if (opts.category === undefined) {
+    throw new FeeError("polymarket rebates depend on the market: pass category or rate");
+  } else rate = polymarketRateDec(opts.category, false, opts.asOf);
+  let share: Dec;
+  if (opts.rebateShare !== undefined) share = nonNegative(opts.rebateShare, "rebate_share");
+  else if (opts.category === undefined) {
+    throw new FeeError("polymarket rebates depend on the market: pass category or rebateShare");
+  } else share = rebateShareDec(opts.category, opts.asOf);
+  return toNumber(mul(mul(share, rate), curve(levels, "shares")));
+}
+
+/** The maker rebate in USDC on `shares` filled at `price` in one maker execution. */
+export function polymarketRebate(price: Num, shares: Num, opts: RebateOptions = {}): number {
+  return polymarketRebateLevels([[price, shares]], opts);
 }

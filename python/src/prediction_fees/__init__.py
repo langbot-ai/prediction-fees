@@ -1,9 +1,12 @@
 """Trading fees for Kalshi and Polymarket, computed exactly.
 
 Kalshi charges ``rate · multiplier · C · P · (1 − P)`` per order execution, rounded up to the
-next cent; Polymarket charges ``rate · C · P · (1 − P)`` on takers, rounded up to 0.0001 USDC.
-Rates come from a dated schedule (``fees.json``, shipped with the package and identical to the
-TypeScript package's copy), so a fee can be computed as of the day a trade happened.
+next cent, and charges makers only on series whose ``fee_type`` has maker fees; Polymarket
+charges ``rate · C · P · (1 − P)`` on takers (the market's own rate, or its category's),
+rounded to 5 decimals (0.00001 USDC), and pays makers a rebate of ``share · rate · C · P ·
+(1 − P)``. Rates come from a dated schedule (``fees.json``, shipped with the package and
+identical to the TypeScript package's copy), so a fee can be computed as of the day a trade
+happened.
 
 All arithmetic is decimal: floats are read through their shortest repr (``0.07`` is exactly
 ``Decimal("0.07")``), so there is no float error to work around in the round-up.
@@ -20,11 +23,11 @@ import copy
 import json
 from collections.abc import Iterable, Mapping
 from datetime import date, datetime, timezone
-from decimal import ROUND_CEILING, Context, Decimal
+from decimal import ROUND_CEILING, ROUND_FLOOR, Context, Decimal
 from importlib import resources
 from typing import Any
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 Number = int | float | str | Decimal
 AsOf = date | datetime | str | None
@@ -134,11 +137,15 @@ def _entry(venue: str, as_of: AsOf) -> Mapping[str, Any]:
     return chosen
 
 
-def _round_up(raw: Decimal, venue: str) -> Decimal:
-    inc = Decimal(_TABLE["venues"][venue]["rounding"]["increment"])
+def _round(raw: Decimal, venue: str) -> Decimal:
+    """Round to the venue's increment in the venue's direction (Kalshi up to the cent,
+    Polymarket down to 0.00001)."""
+    rounding = _TABLE["venues"][venue]["rounding"]
+    inc = Decimal(rounding["increment"])
     if raw <= 0:
         return Decimal(0).quantize(inc)
-    steps = _CTX.divide(raw, inc).to_integral_value(rounding=ROUND_CEILING)
+    mode = ROUND_FLOOR if rounding.get("direction") == "down" else ROUND_CEILING
+    steps = _CTX.divide(raw, inc).to_integral_value(rounding=mode)
     return _CTX.multiply(steps, inc).quantize(inc)
 
 
@@ -161,6 +168,33 @@ def kalshi_rate(*, maker: bool = False, as_of: AsOf = None) -> Decimal:
     return Decimal(_entry("kalshi", as_of)["maker" if maker else "taker"])
 
 
+def kalshi_maker_fee_types() -> tuple[str, ...]:
+    """The Kalshi series ``fee_type`` values that charge makers (``GET /series/{ticker}``)."""
+    return tuple(_TABLE["venues"]["kalshi"]["series"]["maker_fee_types"])
+
+
+def kalshi_charges_makers(fee_type: str | None) -> bool:
+    """Whether a series with this ``fee_type`` charges makers. ``None`` (unknown) is True, the
+    conservative side; ``quadratic`` is False."""
+    if fee_type is None:
+        return True
+    return fee_type.strip() in kalshi_maker_fee_types()
+
+
+def kalshi_multipliers(
+    fee_type: str | None = None, fee_multiplier: Number | None = None
+) -> tuple[Decimal, Decimal]:
+    """``(taker, maker)`` multipliers of a series from its ``fee_type`` and ``fee_multiplier``.
+
+    >>> kalshi_multipliers("quadratic", 1)
+    (Decimal('1'), Decimal('0'))
+    >>> kalshi_multipliers("quadratic_with_maker_fees", 0.5)
+    (Decimal('0.5'), Decimal('0.5'))
+    """
+    m = Decimal(1) if fee_multiplier is None else _rate(fee_multiplier, "fee_multiplier")
+    return m, (m if kalshi_charges_makers(fee_type) else Decimal(0))
+
+
 def kalshi_fee_levels(
     levels: Iterable[tuple[Number, Number]],
     *,
@@ -168,17 +202,21 @@ def kalshi_fee_levels(
     as_of: AsOf = None,
     multiplier: Number = 1,
     rate: Number | None = None,
+    fee_type: str | None = None,
 ) -> Decimal:
     """Kalshi's fee in dollars on one order execution that filled at several price levels.
 
     ``levels`` are ``(price, contracts)`` pairs (price in dollars, 0 to 1). The curve is summed
     over the levels first and rounded up to the cent once, as Kalshi does per execution.
-    ``rate`` overrides the schedule; ``multiplier`` is the series fee multiplier (1 for most
-    series, 0 for makers on series without maker fees, 2 for combo makers)."""
+    ``rate`` overrides the schedule; ``multiplier`` is the series ``fee_multiplier`` (taker and
+    maker). Pass the series ``fee_type`` too and a maker fill on a series without maker fees
+    (``quadratic``) costs 0; without it makers are charged."""
     r = _rate(rate) if rate is not None else kalshi_rate(maker=maker, as_of=as_of)
     m = _rate(multiplier, "multiplier")
+    if maker and fee_type is not None and not kalshi_charges_makers(fee_type):
+        m = Decimal(0)
     raw = _CTX.multiply(_CTX.multiply(r, m), _curve(levels, "contracts"))
-    return _round_up(raw, "kalshi")
+    return _round(raw, "kalshi")
 
 
 def kalshi_fee(
@@ -189,14 +227,22 @@ def kalshi_fee(
     as_of: AsOf = None,
     multiplier: Number = 1,
     rate: Number | None = None,
+    fee_type: str | None = None,
 ) -> Decimal:
     """Kalshi's fee in dollars on ``contracts`` filled at ``price`` in one execution.
 
     >>> kalshi_fee("0.50", 100, maker=True)
     Decimal('0.44')
+    >>> kalshi_fee("0.50", 100, maker=True, fee_type="quadratic")
+    Decimal('0.00')
     """
     return kalshi_fee_levels(
-        [(price, contracts)], maker=maker, as_of=as_of, multiplier=multiplier, rate=rate
+        [(price, contracts)],
+        maker=maker,
+        as_of=as_of,
+        multiplier=multiplier,
+        rate=rate,
+        fee_type=fee_type,
     )
 
 
@@ -223,6 +269,56 @@ def polymarket_rate(category: str, *, maker: bool = False, as_of: AsOf = None) -
     return Decimal(taker[key])
 
 
+def polymarket_rebate_share(category: str, *, as_of: AsOf = None) -> Decimal:
+    """The share of taker fees Polymarket pays back to makers in ``category`` on ``as_of``."""
+    entry = _entry("polymarket", as_of)
+    shares = entry.get("rebate") or {}
+    key = category.strip().lower()
+    if key not in shares:
+        raise FeeError(
+            f"unknown Polymarket category {category!r}; known: {', '.join(shares)} "
+            "(or pass rebate_share= with the market's own feeSchedule.rebateRate)"
+        )
+    return Decimal(shares[key])
+
+
+def _fee_category(fee_type: Any) -> str | None:
+    if not fee_type:
+        return None
+    head = str(fee_type).strip().lower().split("_", 1)[0]
+    return head if head in _entry("polymarket", None)["taker"] else None
+
+
+def polymarket_market_terms(market: Mapping[str, Any], *, as_of: AsOf = None) -> dict[str, Any]:
+    """``{"rate", "rebate_share", "source"}`` of one Gamma ``/markets`` row: its own
+    ``feeSchedule`` (``rate``, ``rebateRate``) when present, 0 when ``feesEnabled`` is false,
+    else the category its ``feeType`` names (``politics_fees`` → politics). ``source`` is
+    "market" or "category". Raises ``FeeError`` when the row says neither.
+
+    >>> polymarket_market_terms({"feesEnabled": True, "feeSchedule": {"rate": 0.03, "rebateRate": 0.15}})
+    {'rate': Decimal('0.03'), 'rebate_share': Decimal('0.15'), 'source': 'market'}
+    """
+    if market.get("feesEnabled") is False:
+        return {"rate": Decimal(0), "rebate_share": Decimal(0), "source": "market"}
+    cat = _fee_category(market.get("feeType"))
+    fs = market.get("feeSchedule")
+    fs = fs if isinstance(fs, Mapping) else {}
+    share = (
+        _rate(fs["rebateRate"], "rebateRate")
+        if fs.get("rebateRate") is not None
+        else (polymarket_rebate_share(cat, as_of=as_of) if cat else Decimal(0))
+    )
+    if fs.get("rate") is not None:
+        return {"rate": _rate(fs["rate"]), "rebate_share": share, "source": "market"}
+    if cat is not None:
+        return {
+            "rate": polymarket_rate(cat, as_of=as_of),
+            "rebate_share": share,
+            "source": "category",
+        }
+    raise FeeError("the market has no feeSchedule and no known feeType: pass category= or rate=")
+
+
 def polymarket_fee_levels(
     levels: Iterable[tuple[Number, Number]],
     *,
@@ -231,8 +327,9 @@ def polymarket_fee_levels(
     as_of: AsOf = None,
     rate: Number | None = None,
 ) -> Decimal:
-    """Polymarket's fee in USDC on one execution over ``(price, shares)`` levels, rounded up to
-    0.0001. Give the market's ``category`` or its coefficient as ``rate``."""
+    """Polymarket's fee in USDC on one execution over ``(price, shares)`` levels, rounded to 5
+    decimals (down: anything below 0.00001 USDC is 0). Give the market's own coefficient as
+    ``rate`` (its ``feeSchedule.rate``; older sports markets carry 0.03) or its ``category``."""
     if rate is not None:
         r = _rate(rate)
     elif maker:
@@ -242,7 +339,7 @@ def polymarket_fee_levels(
     else:
         r = polymarket_rate(category, as_of=as_of)
     raw = _CTX.multiply(r, _curve(levels, "shares"))
-    return _round_up(raw, "polymarket")
+    return _round(raw, "polymarket")
 
 
 def polymarket_fee(
@@ -257,10 +354,58 @@ def polymarket_fee(
     """Polymarket's fee in USDC on ``shares`` filled at ``price`` in one execution.
 
     >>> polymarket_fee(0.50, 100, category="crypto")
-    Decimal('1.7500')
+    Decimal('1.75000')
     """
     return polymarket_fee_levels(
         [(price, shares)], category=category, maker=maker, as_of=as_of, rate=rate
+    )
+
+
+def polymarket_rebate_levels(
+    levels: Iterable[tuple[Number, Number]],
+    *,
+    category: str | None = None,
+    as_of: AsOf = None,
+    rate: Number | None = None,
+    rebate_share: Number | None = None,
+) -> Decimal:
+    """The maker rebate in USDC earned by one maker execution over ``(price, shares)`` levels:
+    ``rebate_share × rate × Σ C·P·(1−P)``. Each market's daily pool is the rebate share of its
+    taker fees, split pro rata by fee-equivalent, so a maker's rebate is exactly the share of
+    its own fee-equivalent. Not rounded (it is paid daily in aggregate; the $1 minimum payout
+    is not modelled). Give the market's own ``rate`` and ``rebate_share`` (``feeSchedule``) or
+    its ``category``."""
+    if rate is not None:
+        r = _rate(rate)
+    elif category is None:
+        raise FeeError("polymarket rebates depend on the market: pass category= or rate=")
+    else:
+        r = polymarket_rate(category, as_of=as_of)
+    if rebate_share is not None:
+        share = _rate(rebate_share, "rebate_share")
+    elif category is None:
+        raise FeeError("polymarket rebates depend on the market: pass category= or rebate_share=")
+    else:
+        share = polymarket_rebate_share(category, as_of=as_of)
+    return _CTX.multiply(_CTX.multiply(share, r), _curve(levels, "shares"))
+
+
+def polymarket_rebate(
+    price: Number,
+    shares: Number,
+    *,
+    category: str | None = None,
+    as_of: AsOf = None,
+    rate: Number | None = None,
+    rebate_share: Number | None = None,
+) -> Decimal:
+    """The maker rebate in USDC on ``shares`` filled at ``price`` in one maker execution.
+
+    >>> polymarket_rebate(0.60, 100, category="politics")
+    Decimal('0.240000')
+    """
+    return polymarket_rebate_levels(
+        [(price, shares)], category=category, as_of=as_of, rate=rate, rebate_share=rebate_share
     )
 
 
@@ -278,11 +423,18 @@ __all__ = [
     "__version__",
     "fee_per_contract",
     "kalshi_fee",
+    "kalshi_charges_makers",
     "kalshi_fee_levels",
+    "kalshi_maker_fee_types",
+    "kalshi_multipliers",
     "kalshi_rate",
     "polymarket_categories",
     "polymarket_fee",
     "polymarket_fee_levels",
+    "polymarket_market_terms",
     "polymarket_rate",
+    "polymarket_rebate",
+    "polymarket_rebate_levels",
+    "polymarket_rebate_share",
     "table",
 ]

@@ -1,23 +1,36 @@
 {
   "schema": 1,
-  "updated": "2026-11-01",
+  "updated": "2026-11-02",
   "venues": {
     "kalshi": {
       "formula": "rate * multiplier * contracts * price * (1 - price)",
-      "rounding": { "increment": "0.01", "direction": "up", "scope": "execution" },
+      "rounding": {
+        "increment": "0.01",
+        "direction": "up",
+        "scope": "execution"
+      },
       "schedule": [
         {
           "effective": "2026-07-07",
           "taker": "0.07",
           "maker": "0.0175",
           "source": "https://kalshi.com/docs/kalshi-fee-schedule.pdf",
-          "note": "Taker 0.07 is well established. The maker 0.0175 coefficient and the 2026-07-07 effective date come from secondary sources quoting the schedule; the PDF could not be fetched on 2026-11-01. Rates are for fee multiplier 1; many series charge makers nothing (multiplier 0) and combos carry maker multiplier 2."
+          "note": "Taker 0.07 is well established. The maker 0.0175 coefficient and the 2026-07-07 effective date come from secondary sources quoting the schedule; the PDF could not be fetched on 2026-11-01. Rates are for fee multiplier 1. Makers pay only on series whose fee_type charges makers (see series): on 2026-11-02, 163 of Kalshi's 15,600 series did (67 of the 863 that traded that morning); multipliers seen were 1, 0.5 and 0."
         }
-      ]
+      ],
+      "series": {
+        "source": "https://api.elections.kalshi.com/trade-api/v2/series/{series_ticker}",
+        "maker_fee_types": ["quadratic_with_maker_fees", "quadratic_with_combo_maker_fees"],
+        "rule": "Takers pay taker × fee_multiplier on every series. Makers pay maker × fee_multiplier only on series whose fee_type is one of maker_fee_types; every other fee_type (quadratic) charges makers 0. An unknown fee_type is charged (the conservative side)."
+      }
     },
     "polymarket": {
       "formula": "rate * shares * price * (1 - price)",
-      "rounding": { "increment": "0.0001", "direction": "up", "scope": "execution" },
+      "rounding": {
+        "increment": "0.00001",
+        "direction": "down",
+        "scope": "execution"
+      },
       "schedule": [
         {
           "effective": "2026-07-10",
@@ -36,10 +49,30 @@
             "tech": "0.04",
             "geopolitics": "0"
           },
-          "source": "https://docs.polymarket.com",
-          "note": "Taker-only category coefficients as read on 2026-11-01; 2026-07-10 is the date of the last change in the published timeline (sports 0.03 to 0.05). Earlier periods are not tabulated. Maker rebates (a share of taker fees, paid daily) are not modelled. Rounding up to 0.0001 USDC follows Langbot's paper lab and is not confirmed against Polymarket's docs."
+          "rebate": {
+            "crypto": "0.20",
+            "sports": "0.15",
+            "economics": "0.25",
+            "culture": "0.25",
+            "weather": "0.25",
+            "other": "0.25",
+            "combos": "0",
+            "finance": "0.25",
+            "politics": "0.25",
+            "mentions": "0.25",
+            "tech": "0.25",
+            "geopolitics": "0"
+          },
+          "source": "https://docs.polymarket.com/trading/fees",
+          "rebate_source": "https://docs.polymarket.com/market-makers/maker-rebates",
+          "note": "Taker category coefficients and maker rebate shares as read on 2026-11-02; 2026-07-10 is the date of the last change in the published timeline (sports 0.03 to 0.05). Some older sports markets still carry 0.03 in their own feeSchedule (91 seen on 2026-11-02), so prefer the market's own rate. Makers pay 0 and earn rebate_share × rate × C·p·(1−p), paid daily (the $1 minimum payout is not modelled). Fees are rounded to 5 decimals; the docs say anything below 0.00001 USDC rounds to zero, read here as rounding down. Earlier periods are not tabulated."
         }
-      ]
+      ],
+      "rebate_formula": "rebate_share * rate * shares * price * (1 - price)",
+      "market": {
+        "source": "https://gamma-api.polymarket.com/markets?id={id}",
+        "rule": "A market's own feeSchedule.rate (taker) and feeSchedule.rebateRate (maker rebate share) win over the category tables; feesEnabled=false means rate 0 and no rebate. The category tables apply when a market carries no feeSchedule (its feeType names the category, e.g. politics_fees)."
+      }
     }
   }
 }

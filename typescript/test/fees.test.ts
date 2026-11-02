@@ -7,13 +7,20 @@ import {
   type FeeTable,
   _setTable,
   feePerContract,
+  kalshiChargesMakers,
   kalshiFee,
   kalshiFeeLevels,
+  kalshiMakerFeeTypes,
+  kalshiMultipliers,
   kalshiRate,
   polymarketCategories,
   polymarketFee,
   polymarketFeeLevels,
+  polymarketMarketTerms,
   polymarketRate,
+  polymarketRebate,
+  polymarketRebateLevels,
+  polymarketRebateShare,
   table,
 } from "../src/index";
 
@@ -204,9 +211,65 @@ describe("polymarket", () => {
     expect(polymarketFee(0.5, 100, { category: "geopolitics" })).toBe(0);
   });
 
-  it("rounds up to 0.0001", () => {
-    expect(polymarketFee(0.01, 1, { category: "crypto" })).toBe(0.0007);
-    expect(polymarketFee(0.33, 3, { category: "finance" })).toBe(0.0266);
+  it("rounds down to 5 decimals", () => {
+    expect(table().venues.polymarket.rounding).toEqual({ increment: "0.00001", direction: "down", scope: "execution" });
+    expect(polymarketFee(0.01, 1, { category: "crypto" })).toBe(0.00069); // 0.000693
+    expect(polymarketFee(0.33, 3, { category: "finance" })).toBe(0.02653); // 0.026532
+    expect(polymarketFee("0.001", 1, { category: "politics" })).toBe(0.00003); // 0.00003996
+    expect(polymarketFee("0.0001", 1, { category: "politics" })).toBe(0); // below 0.00001
+  });
+
+  it("prefers the market's own rate", () => {
+    expect(polymarketFee(0.5, 100, { rate: 0.03 })).toBe(0.75);
+    expect(polymarketFee(0.5, 100, { category: "sports", rate: 0.03 })).toBe(0.75);
+  });
+
+  it("reads a Gamma market's fee terms", () => {
+    expect(
+      polymarketMarketTerms({
+        feesEnabled: true,
+        feeType: "sports_fees",
+        feeSchedule: { exponent: 1, rate: 0.03, takerOnly: true, rebateRate: 0.15 },
+      }),
+    ).toEqual({ rate: 0.03, rebateShare: 0.15, source: "market" });
+    expect(polymarketMarketTerms({ feesEnabled: false })).toEqual({ rate: 0, rebateShare: 0, source: "market" });
+    expect(polymarketMarketTerms({ feesEnabled: true, feeType: "politics_fees" })).toEqual({
+      rate: 0.04,
+      rebateShare: 0.25,
+      source: "category",
+    });
+    const c = polymarketMarketTerms({ feesEnabled: true, feeType: "crypto_fees_v2" });
+    expect([c.rate, c.rebateShare]).toEqual([0.07, 0.2]);
+    const f = polymarketMarketTerms({ feeType: "finance_prices_fees", feeSchedule: { rate: 0.04 } });
+    expect([f.rate, f.rebateShare, f.source]).toEqual([0.04, 0.25, "market"]);
+    expect(() => polymarketMarketTerms({ feesEnabled: true })).toThrow(FeeError);
+  });
+
+  it("pays makers a rebate", () => {
+    expect(polymarketRebate(0.6, 100, { category: "politics" })).toBe(0.24);
+    expect(polymarketRebate(0.5, 100, { category: "sports" })).toBe(0.1875);
+    expect(polymarketRebate(0.5, 100, { category: "geopolitics" })).toBe(0);
+    expect(polymarketRebate(0.5, 100, { category: "combos" })).toBe(0);
+    expect(polymarketRebate(0.5, 10, { rate: 0.03, rebateShare: 0.25 })).toBe(0.01875);
+    expect(polymarketRebate(0.9, 10, { category: "crypto" })).toBe(polymarketRebate(0.1, 10, { category: "crypto" }));
+    expect(
+      polymarketRebateLevels(
+        [
+          [0.5, 10],
+          [0.51, 10],
+        ],
+        { category: "crypto" },
+      ),
+    ).toBe(0.069986); // 0.20 × 0.07 × 4.999
+    expect(polymarketRebateShare("Sports")).toBe(0.15);
+    expect(() => polymarketRebate(0.5, 1)).toThrow(FeeError);
+    expect(() => polymarketRebate(0.5, 1, { rate: 0.04 })).toThrow(FeeError);
+    expect(() => polymarketRebateShare("astrology")).toThrow(FeeError);
+  });
+
+  it("has a rebate share for every category", () => {
+    const e = table().venues.polymarket.schedule.at(-1)!;
+    expect(Object.keys(e.rebate ?? {}).sort()).toEqual(Object.keys(e.taker).sort());
   });
 
   it("makers pay nothing", () => {
@@ -230,7 +293,7 @@ describe("polymarket", () => {
         ],
         { category: "crypto" },
       ),
-    ).toBe(0.35);
+    ).toBe(0.34993);
     expect(polymarketFee(1, 100, { category: "crypto" })).toBe(0);
     expect(polymarketFee(0, 100, { category: "crypto" })).toBe(0);
     expect(() => polymarketFee(1.2, 1, { category: "crypto" })).toThrow(FeeError);
@@ -238,6 +301,42 @@ describe("polymarket", () => {
     expect(() => polymarketFee(0.5, 1, { category: "crypto", asOf: dayBefore(firstEffective("polymarket")) })).toThrow(
       FeeError,
     );
+  });
+});
+
+describe("kalshi series", () => {
+  it("charges makers only on series with maker fees", () => {
+    expect(kalshiMakerFeeTypes()).toEqual(["quadratic_with_maker_fees", "quadratic_with_combo_maker_fees"]);
+    expect(kalshiChargesMakers("quadratic_with_maker_fees")).toBe(true);
+    expect(kalshiChargesMakers("quadratic_with_combo_maker_fees")).toBe(true);
+    expect(kalshiChargesMakers("quadratic")).toBe(false);
+    expect(kalshiChargesMakers(undefined)).toBe(true);
+    expect(kalshiChargesMakers(null)).toBe(true);
+    expect(kalshiFee(0.5, 100, { maker: true, feeType: "quadratic_with_maker_fees" })).toBe(0.44);
+    expect(kalshiFee(0.5, 100, { maker: true, feeType: "quadratic" })).toBe(0);
+    expect(kalshiFee(0.5, 100, { maker: true })).toBe(0.44);
+    expect(kalshiFee(0.5, 100, { feeType: "quadratic" })).toBe(1.75);
+    expect(
+      kalshiFeeLevels(
+        [
+          [0.5, 50],
+          [0.4, 50],
+        ],
+        { maker: true, feeType: "quadratic" },
+      ),
+    ).toBe(0);
+  });
+
+  it("multipliers", () => {
+    expect(kalshiMultipliers("quadratic", 1)).toEqual([1, 0]);
+    expect(kalshiMultipliers("quadratic_with_maker_fees", 1)).toEqual([1, 1]);
+    expect(kalshiMultipliers("quadratic_with_maker_fees", 0.5)).toEqual([0.5, 0.5]);
+    expect(kalshiMultipliers("quadratic", 0)).toEqual([0, 0]);
+    expect(kalshiMultipliers()).toEqual([1, 1]);
+    const [t, m] = kalshiMultipliers("quadratic_with_maker_fees", 0.5);
+    expect(kalshiFee(0.5, 100, { multiplier: t })).toBe(0.88);
+    expect(kalshiFee(0.5, 100, { maker: true, multiplier: m })).toBe(0.22);
+    expect(() => kalshiMultipliers("quadratic", -1)).toThrow(FeeError);
   });
 });
 

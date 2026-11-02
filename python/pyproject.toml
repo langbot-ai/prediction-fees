@@ -1,6 +1,6 @@
 [project]
 name = "prediction-fees"
-version = "0.1.0"
+version = "0.2.0"
 description = "Exact Kalshi and Polymarket trading fees from a dated schedule: taker, maker, multi-level executions, cent round-up."
 readme = "README.md"
 license = "MIT"
