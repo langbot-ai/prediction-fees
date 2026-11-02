@@ -6,7 +6,7 @@ readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
-authors = [{ name = "Raj Thaker" }]
+authors = [{ name = "Langbot", email = "hello@langbot.ai" }]
 maintainers = [{ name = "Langbot", email = "hello@langbot.ai" }]
 keywords = ["kalshi", "polymarket", "prediction-markets", "fees", "trading", "backtesting"]
 classifiers = [

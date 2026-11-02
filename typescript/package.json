@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "description": "Exact Kalshi and Polymarket trading fees from a dated schedule: taker, maker, multi-level executions, cent round-up.",
   "license": "MIT",
-  "author": "Raj Thaker",
+  "author": "Langbot <hello@langbot.ai>",
   "homepage": "https://langbot.ai",
   "bugs": {
     "email": "hello@langbot.ai"
