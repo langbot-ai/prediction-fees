@@ -47,7 +47,7 @@ input { width: 100%; min-height: 32px; margin: 0; display: block; accent-color: 
 .numbers { font-size: 16px; font-weight: 500; }
 .single { color: var(--blue); }
 .split { color: var(--red); }
-strong { display: block; font-size: clamp(27px, 5vw, 40px); line-height: 1.18; letter-spacing: -0.04em; }
+.numbers strong { display: block; font-size: clamp(27px, 5vw, 40px); line-height: 1.18; letter-spacing: -0.04em; }
 #plot { display: block; width: 100%; height: 214px; margin: 14px 0 5px; overflow: visible; }
 figcaption, .note, .compare span { color: var(--sub); font-size: 15px; }
 .heading { margin: 30px 0 10px; border-top: 1.5px solid; padding-top: 12px; }
@@ -72,6 +72,10 @@ code { display: block; font-size: 16px; }
 @media (max-width: 370px) {
   main { padding-inline: 14px; }
   .numbers { font-size: 13px; }
-  strong { font-size: 24px; }
+  .numbers strong { font-size: 24px; }
   nav { font-size: 13px; }
 }
+
+.actions { display: flex; gap: 0 22px; flex-wrap: wrap; align-items: baseline; font-size: 15px; margin: 2px 0 20px; }
+.actions a { padding: 10px 0; }
+.sr-only { position: absolute; overflow: hidden; width: 1px; height: 1px; clip-path: inset(50%); white-space: nowrap; }

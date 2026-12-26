@@ -20,7 +20,7 @@
     </div>
     <div>
       <label for="size">Contracts <output for="size" id="quantity">100</output></label>
-      <input type="range" id="size" min="2" max="200" value="100">
+      <input type="range" id="size" min="1" max="200" value="100">
     </div>
   </form>
   <div class="numbers" aria-live="polite" aria-atomic="true">
@@ -40,6 +40,15 @@
     <div><span>JavaScript before rounding</span><code id="raw">63.00000000000002¢</code></div>
     <div><span>After Math.ceil</span><code id="float">64¢</code></div>
     <div><span>Using prediction-fees</span><code id="exact">63¢</code></div>
+  </div>
+  <div id="examples" hidden>
+    <p>This expression rounds up a cent too far in <strong id="count">81</strong> of the 19,800 price and size combinations on these sliders.</p>
+    <div class="actions">
+      <button type="button" id="next">Next rounding error</button>
+      <a id="permalink" href="?price=10&amp;size=100">Link to this example</a>
+      <a href="https://github.com/langbot-ai/prediction-fees/blob/main/scripts/check_rounding.py">Check all 19,800 pairs</a>
+    </div>
+    <span id="announcement" class="sr-only" role="status"></span>
   </div>
   <p class="note">This example uses the standard Kalshi taker formula in the <a href="https://github.com/langbot-ai/prediction-fees/blob/main/fees.json">November 2, 2026 snapshot</a>. It rounds 0.07 × quantity × price × (1 − price) up to a whole cent for each independent order, with price in dollars. Exchange rules, multipliers and partial fills can change the charge.</p>
   <footer><a href="https://pypi.org/project/prediction-fees/">Python on PyPI</a><a href="https://www.npmjs.com/package/prediction-fees">TypeScript on npm</a><a href="https://github.com/langbot-ai/prediction-fees/blob/main/scripts/check_parity.py">Compare implementations</a></footer>

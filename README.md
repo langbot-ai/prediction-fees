@@ -50,9 +50,12 @@ npm --prefix typescript run typecheck
 npm --prefix typescript test
 npm --prefix typescript run build
 python scripts/check_parity.py
+python scripts/check_rounding.py
 ```
 
 The [comparison script](scripts/check_parity.py) runs 13,262 cases against the Python source and compiled JavaScript. It covers every cent price from 1¢ through 99¢, five sizes, multiple price levels and all 12 Polymarket categories in this snapshot. The [TypeScript tests](typescript/test/fees.test.ts) also check the Kalshi calculation against an independent integer formula.
+
+[Check the demo](scripts/check_rounding.py) against an independent integer calculation. At each price from 1¢ to 99¢ and each size from 1 to 200 contracts, the script checks both packages, the cost of splitting an order, and the demo’s list of rounding errors. The floating-point expression above overestimates the fee by one cent on 81 of the 19,800 pairs. [Try a second example at 20¢](https://rajthaker.com/fees/?price=20&size=25).
 
 After building, run `python -m http.server 8000 --bind 127.0.0.1` and open [the local demo](http://127.0.0.1:8000/demo/).
 

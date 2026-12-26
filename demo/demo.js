@@ -1,3 +1,5 @@
+import { examples, quote } from "./rounding.mjs";
+
 const $ = (id) => document.getElementById(id);
 const money = (cents) => "$" + (cents / 100).toFixed(2);
 const plot = $("plot");
@@ -5,7 +7,7 @@ const plot = $("plot");
 function chart(single, split) {
   const width = plot.clientWidth;
   const height = plot.clientHeight;
-  const left = 49, top = 13, right = width - 10, bottom = height - 26;
+  const left = 49, top = 13, right = width - 13, bottom = height - 26;
   const last = single.length - 1;
   const high = split[last];
   const x = (i) => left + (right - left) * i / last;
@@ -46,16 +48,9 @@ function start({ kalshiFee }) {
   function render() {
     const c = $("price").valueAsNumber;
     const n = $("size").valueAsNumber;
-    const p = c / 100;
-    const fee = (size) => Math.round(100 * kalshiFee(p.toFixed(2), size, { asOf: "2026-11-02" }));
-    const one = fee(n);
-    const unit = fee(1);
-    const split = unit * n;
-    const js = 0.07 * n * p * (1 - p) * 100;
-    // p is c/100 dollars. Express the unrounded total in cents using an integer numerator.
-    const raw = (7 * n * c * (100 - c)) / 10000;
-    const naive = Math.ceil(js);
-    $("price").setAttribute("aria-valuetext", c + " cents");
+    const { one, unit, split, js, raw, naive, fee } = quote(kalshiFee, c, n);
+    $("permalink").href = "?price=" + c + "&size=" + n;
+    $("price").setAttribute("aria-valuetext", c + (c === 1 ? " cent" : " cents"));
     $("cents").value = c + "¢";
     $("quantity").value = n;
     $("one").textContent = money(one);
@@ -66,15 +61,38 @@ function start({ kalshiFee }) {
     $("float").textContent = naive + "¢";
     $("exact").textContent = one + "¢";
     $("details").textContent = "At " + c + "¢, the unrounded fee for a single order of " + n +
-      " contracts is exactly " + raw + "¢. " + (one === naive
+      (n === 1 ? " contract is exactly " : " contracts is exactly ") + raw + "¢. " + (one === naive
         ? "Both methods round to the same cent here. Reset to see a case where they disagree."
         : "Binary floating point puts the result just over the boundary. Rounding up adds an extra cent.");
     chart(Array.from({ length: n + 1 }, (_, i) => i ? fee(i) : 0),
           Array.from({ length: n + 1 }, (_, i) => unit * i));
-    $("plot").setAttribute("aria-label", "Fees through " + n + " contracts at " + c +
+    $("plot").setAttribute("aria-label", "Fees through " + n + (n === 1 ? " contract at " : " contracts at ") + c +
       " cents. One order, solid line, ends at " + money(one) +
       ". Separate orders, dashed line, end at " + money(split) + ".");
   }
+  const mismatches = examples();
+  const params = new URLSearchParams(location.search);
+  for (const name of ["price", "size"]) {
+    const field = $(name);
+    const value = Number(params.get(name));
+    if (Number.isInteger(value) && value >= Number(field.min) && value <= Number(field.max)) {
+      field.value = value;
+    }
+  }
+  // Advance by one example. A custom selection starts at the next higher pair.
+  $("next").addEventListener("click", () => {
+    const price = $("price").valueAsNumber;
+    const size = $("size").valueAsNumber;
+    const pair = mismatches.find(([c, n]) => c > price || (c === price && n > size));
+    const [c, n] = pair || mismatches[0];
+    $("price").value = c;
+    $("size").value = n;
+    render();
+    $("announcement").textContent = c + " cents, " + n + " contracts. " +
+      "Math.ceil gives " + $("float").textContent + " instead of " + $("exact").textContent + ".";
+  });
+  $("count").textContent = mismatches.length;
+  $("examples").hidden = !mismatches.length;
   $("inputs").addEventListener("input", render);
   $("inputs").addEventListener("reset", () => requestAnimationFrame(render));
   new ResizeObserver(render).observe(plot);
