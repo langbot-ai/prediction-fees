@@ -23,7 +23,7 @@ def test_embedded_table_is_the_shared_table() -> None:
     if not SHARED.exists():
         pytest.skip("shared fees.json not present (installed from an sdist)")
     assert EMBEDDED.read_bytes() == SHARED.read_bytes(), (
-        "run: node packages/prediction-fees/scripts/sync-table.mjs"
+        "run: node scripts/sync-table.mjs"
     )
     assert pf.table() == json.loads(SHARED.read_text())
 

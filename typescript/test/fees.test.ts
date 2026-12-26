@@ -347,8 +347,6 @@ describe("helpers", () => {
   });
 });
 
-// Same grid the Python package checks against Langbot's simulator: every cent price and a spread
-// of counts, against an independent integer-cents implementation.
 describe("grid", () => {
   it("matches integer arithmetic on every cent price", () => {
     for (let n = 0; n <= 100; n++) {

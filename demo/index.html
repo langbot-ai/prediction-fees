@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>When rounding costs a cent · prediction-fees</title>
+  <meta name="description" content="An interactive example of floating-point error and per-order fee rounding in Python and TypeScript.">
+  <link rel="stylesheet" href="./demo.css">
+  <script type="module" src="./demo.js"></script>
+</head>
+<body>
+<main>
+  <nav><a href="https://rajthaker.com/#langbot">Raj Thaker</a><a href="https://github.com/langbot-ai/prediction-fees">prediction-fees on GitHub</a></nav>
+  <h1>When rounding costs a cent</h1>
+  <p class="intro">A fee of exactly 63¢ can become 64¢ in JavaScript. Splitting the same trade into separate orders can cost even more. Try changing the price or the order size.</p>
+  <form id="inputs">
+    <div>
+      <label for="price">Contract price <output for="price" id="cents">10¢</output></label>
+      <input type="range" id="price" min="1" max="99" value="10">
+    </div>
+    <div>
+      <label for="size">Contracts <output for="size" id="quantity">100</output></label>
+      <input type="range" id="size" min="2" max="200" value="100">
+    </div>
+  </form>
+  <div class="numbers" aria-live="polite" aria-atomic="true">
+    <div class="single"><span>One order</span><strong id="one">$0.63</strong></div>
+    <div class="split"><span id="separate">100 × 1 contract</span><strong id="many">$1.00</strong></div>
+    <div><span>Extra fees</span><strong id="extra">$0.37</strong></div>
+  </div>
+  <figure>
+    <svg id="plot" role="img" aria-label="Cumulative fees for one order and separate single-contract orders as quantity increases"></svg>
+    <figcaption>Total fees by number of contracts. Each order executes once at the selected price.</figcaption>
+  </figure>
+  <p class="note" id="error" role="alert" hidden>Build the TypeScript package first, then open this page through a local web server.</p>
+  <noscript><p>The chart needs JavaScript. The values shown are for 100 contracts at 10¢.</p></noscript>
+  <div class="heading"><h2>The rounding step</h2><button type="reset" form="inputs">Reset example</button></div>
+  <p id="details">At 10¢, the unrounded fee for a single order of 100 contracts is exactly 63¢. Binary floating point puts the result just over the boundary.</p>
+  <div class="compare">
+    <div><span>JavaScript before rounding</span><code id="raw">63.00000000000002¢</code></div>
+    <div><span>After Math.ceil</span><code id="float">64¢</code></div>
+    <div><span>Using prediction-fees</span><code id="exact">63¢</code></div>
+  </div>
+  <p class="note">This example uses the standard Kalshi taker formula in the <a href="https://github.com/langbot-ai/prediction-fees/blob/main/fees.json">November 2, 2026 snapshot</a>. It rounds 0.07 × quantity × price × (1 − price) up to a whole cent for each independent order, with price in dollars. Exchange rules, multipliers and partial fills can change the charge.</p>
+  <footer><a href="https://pypi.org/project/prediction-fees/">Python on PyPI</a><a href="https://www.npmjs.com/package/prediction-fees">TypeScript on npm</a><a href="https://github.com/langbot-ai/prediction-fees/blob/main/scripts/check_parity.py">Compare implementations</a></footer>
+</main>
+</body>
+</html>

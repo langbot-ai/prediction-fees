@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-// Copy the one fee table (packages/prediction-fees/fees.json) into both packages.
+// Copy the one fee table (fees.json) into both packages.
 // Run after editing fees.json; both test suites fail until the copies match.
-//   node packages/prediction-fees/scripts/sync-table.mjs [--check]
+//   node scripts/sync-table.mjs [--check]
 import { copyFileSync, existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
