@@ -22,9 +22,7 @@ D = Decimal
 def test_embedded_table_is_the_shared_table() -> None:
     if not SHARED.exists():
         pytest.skip("shared fees.json not present (installed from an sdist)")
-    assert EMBEDDED.read_bytes() == SHARED.read_bytes(), (
-        "run: node scripts/sync-table.mjs"
-    )
+    assert EMBEDDED.read_bytes() == SHARED.read_bytes(), "run: node scripts/sync-table.mjs"
     assert pf.table() == json.loads(SHARED.read_text())
 
 
@@ -213,6 +211,44 @@ def test_as_of_datetime_is_read_in_utc() -> None:
         pf.kalshi_rate(as_of=evening - timedelta(hours=5))
 
 
+def test_as_of_timestamp_uses_the_utc_day() -> None:
+    with pytest.raises(FeeError, match="before"):
+        pf.kalshi_rate(as_of="2026-07-06T20:00:00")
+    with pytest.raises(FeeError, match="before"):
+        pf.kalshi_rate(as_of=datetime(2026, 7, 6, 20))
+    assert pf.kalshi_rate(as_of="2026-07-07T00:00") == D("0.07")
+    assert pf.kalshi_rate(as_of="2026-07-06T20:00:00-04:00") == D("0.07")
+    assert pf.kalshi_rate(as_of="2026-07-06T20:00:00.1-0400") == D("0.07")
+    with pytest.raises(FeeError, match="before"):
+        pf.kalshi_rate(as_of="2026-07-07T05:29:59.9999999+05:30")
+    assert pf.kalshi_rate(as_of="2026-07-07T05:30+05:30") == D("0.07")
+    assert pf.kalshi_rate(as_of=" 2028-02-29T23:59:59Z ") == D("0.07")
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "2026-11-31T00:00:00Z",
+        "2026-11-31T08:00",
+        "9999-12-31T23:30-01:00",
+        "2026-11-31T00:00:00+05:30",
+        "2027-02-29T23:00-04:00",
+        "2026-02-30",
+        "2026-07-07T24:00",
+        "2026-07-07T12:60",
+        "2026-07-07T12:00:60",
+        "2026-07-07T12:00+00:60",
+        "2026-07-07T12:00+24:00",
+        "2026-07-07+05:00",
+        "2026-07-07X12:00",
+        "07/08/2026",
+    ],
+)
+def test_invalid_as_of_strings(value: str) -> None:
+    with pytest.raises(FeeError, match="ISO"):
+        pf.kalshi_rate(as_of=value)
+
+
 def test_bad_as_of() -> None:
     with pytest.raises(FeeError):
         pf.kalshi_rate(as_of="yesterday")
@@ -265,6 +301,23 @@ def test_polymarket_makers_pay_nothing() -> None:
     assert pf.polymarket_fee(0.5, 100, maker=True) == D("0.00000")
     assert pf.polymarket_fee(0.5, 100, category="crypto", maker=True) == D("0.00000")
     assert pf.polymarket_rate("crypto", maker=True) == D(0)
+
+
+def test_polymarket_market_rate_only_overrides_taker_fees() -> None:
+    assert pf.polymarket_fee(0.5, 100, maker=True, rate=0.03) == D("0.00000")
+    levels = [(0.5, 50), (0.4, 50)]
+    assert pf.polymarket_fee_levels(levels, category="sports", maker=True, rate="0.03") == 0
+    before = "2026-07-09T23:59:59"
+    with pytest.raises(FeeError, match="before"):
+        pf.polymarket_fee(0.5, 100, maker=True, rate=0.03, as_of=before)
+    assert pf.polymarket_fee(0.5, 100, rate=0.03, as_of=before) == D("0.75000")
+
+
+def test_polymarket_maker_still_validates_inputs() -> None:
+    with pytest.raises(FeeError, match="rate"):
+        pf.polymarket_fee(0.5, 100, maker=True, rate=-0.03)
+    with pytest.raises(FeeError, match="shares"):
+        pf.polymarket_fee(0.5, -1, maker=True, rate=0.03)
 
 
 def test_polymarket_per_market_rate_beats_the_category() -> None:

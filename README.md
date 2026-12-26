@@ -38,6 +38,11 @@ kalshiFeeLevels([["0.10", 75], ["0.11", 25]]);       // 0.65
 
 Prices are in dollars. Pass the price levels of **one execution** together to sum before rounding. Python uses `Decimal` and TypeScript uses fractions backed by `BigInt`. See the [Python examples](python/README.md) and [TypeScript examples](typescript/README.md) for maker fees, series multipliers, market-specific rates and Polymarket rebates.
 
+**Unreleased fixes in this checkout.** The install commands above fetch published packages, which may differ on two points.
+
+- Polymarket maker fees use the scheduled maker rate even when you pass a market `rate`. For 100 shares at $0.50 each with `rate=0.03`, the maker pays zero and the taker pays 0.75 USDC.
+- Schedule lookups use the UTC day. Both packages read timestamps without an offset as UTC and reject invalid dates before converting offsets. See the accepted formats for [Python](python/README.md#dates) and [TypeScript](typescript/README.md#dates).
+
 ## Check the implementations
 
 Use Python 3.10+ and Node 22.12+ for development. From the repository root, run the following commands in a fresh virtual environment.

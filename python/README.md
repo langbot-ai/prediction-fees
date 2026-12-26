@@ -6,6 +6,9 @@ Exact trading fees for Kalshi and Polymarket, from a dated schedule. No dependen
 pip install prediction-fees
 ```
 
+The combined maker and market rate example and the timestamp rules below describe
+unreleased changes in this checkout. The PyPI version may differ.
+
 ```python
 from prediction_fees import kalshi_fee, kalshi_fee_levels, polymarket_fee, polymarket_rebate
 
@@ -22,7 +25,7 @@ kalshi_fee(0.50, 100, maker=True, fee_type="quadratic")  # Decimal('0.00')
 
 polymarket_fee(0.50, 100, category="crypto")  # Decimal('1.75000') USDC
 polymarket_fee(0.50, 100, rate=0.03)  # Decimal('0.75000')  the market's own feeSchedule.rate
-polymarket_fee(0.50, 100, maker=True)  # Decimal('0.00000')
+polymarket_fee(0.50, 100, maker=True, rate=0.03)  # Decimal('0.00000')
 polymarket_rebate(0.60, 100, category="politics")  # Decimal('0.240000')  maker rebate
 ```
 
@@ -69,7 +72,11 @@ fee = round_down_to_0.00001( rate × Σ C × P × (1 − P) )
 | finance, politics, mentions, tech | 0.04 | 0.25 |
 | geopolitics | 0 | 0 |
 
-Pass the market's own coefficient as `rate` or `category` (case-insensitive);
+For takers, `rate` overrides the category. Makers pay the scheduled maker rate
+(zero in this snapshot), even when a market rate is supplied. The supplied rate must
+still be finite and nonnegative. Rebate calculations use the taker rate.
+
+Pass a market coefficient as `rate` or a category name as `category` (case-insensitive).
 `polymarket_market_terms(market)` reads a Gamma row (its `feeSchedule`, else the category its `feeType` names,
 e.g. `politics_fees`). Fees are rounded to 5 decimals, down: Polymarket's docs say anything
 below 0.00001 USDC rounds to zero.
@@ -93,9 +100,23 @@ contracts cost nothing.
 ## Dates
 
 The table (`fees.json`, shipped inside the package) lists each venue's rates with the date they
-took effect. `as_of=` takes a `date`, a `datetime` (read in UTC) or an ISO string and picks the
-entry in force that day; without it you get the latest entry. A date before the first entry
-raises `FeeError` rather than guessing; pass `rate=` to price an older trade.
+took effect. Omit `as_of` for the latest entry. Pass a `date`, a `datetime` or an ISO
+string for the entry in force on that UTC day. Naive datetimes are read as UTC.
+Aware datetimes are converted to UTC.
+
+Use `YYYY-MM-DD` for a calendar day. For a timestamp, append `THH:MM` or `THH:MM:SS`.
+Seconds can include a fraction (a dot followed by digits). A missing offset or `Z`
+means UTC. An explicit `±HH:MM` or `±HHMM` shifts the timestamp to UTC before
+schedule selection. For example, `2026-07-06T20:00:00` precedes the first Kalshi
+entry, while `2026-07-06T20:00:00-04:00` falls on July 7 UTC.
+
+Surrounding whitespace is ignored. The written date must exist before conversion.
+Use years 0001–9999, hours 00–23 and minutes and seconds 00–59. Invalid strings such as
+`2026-11-31T00:00:00Z` and `07/08/2026` raise `FeeError`.
+
+A lookup before the first entry raises `FeeError`. An explicit `rate` skips the lookup
+for Kalshi fees and Polymarket taker fees. Polymarket maker fees always require a
+scheduled rate.
 
 | venue | effective | rates |
 |---|---|---|

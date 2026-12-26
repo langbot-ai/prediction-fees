@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   FeeError,
   type FeeTable,
@@ -179,9 +179,45 @@ describe("dates", () => {
     expect(() => kalshiRate({ asOf: new Date(evening.getTime() - 5 * 3600_000) })).toThrow(FeeError);
   });
 
+  it("reads offsetless timestamps as UTC in Los Angeles", ({ onTestFinished }) => {
+    // Local parsing in Los Angeles would move the first timestamp into July 7 UTC.
+    vi.stubEnv("TZ", "America/Los_Angeles");
+    onTestFinished(() => {
+      vi.unstubAllEnvs();
+    });
+    expect(() => kalshiRate({ asOf: "2026-07-06T20:00:00" })).toThrow(/before/);
+    expect(kalshiRate({ asOf: "2026-07-07T00:00" })).toBe(0.07);
+  });
+
+  it("uses the UTC day for timestamps with explicit offsets", () => {
+    expect(kalshiRate({ asOf: "2026-07-06T20:00:00-04:00" })).toBe(0.07);
+    expect(kalshiRate({ asOf: "2026-07-06T20:00:00.1-0400" })).toBe(0.07);
+    expect(() => kalshiRate({ asOf: "2026-07-07T05:29:59.9999999+05:30" })).toThrow(/before/);
+    expect(kalshiRate({ asOf: "2026-07-07T05:30+05:30" })).toBe(0.07);
+    expect(kalshiRate({ asOf: " 2028-02-29T23:59:59Z " })).toBe(0.07);
+  });
+
+  it.each([
+    "2026-11-31T00:00:00Z",
+    "2026-11-31T08:00",
+    "9999-12-31T23:30-01:00",
+    "2026-11-31T00:00:00+05:30",
+    "2027-02-29T23:00-04:00",
+    "2026-02-30",
+    "2026-07-07T24:00",
+    "2026-07-07T12:60",
+    "2026-07-07T12:00:60",
+    "2026-07-07T12:00+00:60",
+    "2026-07-07T12:00+24:00",
+    "2026-07-07+05:00",
+    "2026-07-07X12:00",
+    "07/08/2026",
+  ])("rejects invalid date string %s", (asOf) => {
+    expect(() => kalshiRate({ asOf })).toThrow(FeeError);
+  });
+
   it("rejects bad dates", () => {
     expect(() => kalshiRate({ asOf: "yesterday" })).toThrow(FeeError);
-    expect(() => kalshiRate({ asOf: "2026-02-30" })).toThrow(FeeError);
     expect(() => kalshiRate({ asOf: new Date("nope") })).toThrow(FeeError);
   });
 
@@ -217,6 +253,20 @@ describe("polymarket", () => {
     expect(polymarketFee(0.33, 3, { category: "finance" })).toBe(0.02653); // 0.026532
     expect(polymarketFee("0.001", 1, { category: "politics" })).toBe(0.00003); // 0.00003996
     expect(polymarketFee("0.0001", 1, { category: "politics" })).toBe(0); // below 0.00001
+  });
+
+  it("applies a market rate only to taker fees", () => {
+    expect(polymarketFee(0.5, 100, { maker: true, rate: 0.03 })).toBe(0);
+    const opts = { maker: true, category: "sports", rate: "0.03" };
+    expect(polymarketFeeLevels([[0.5, 50], [0.4, 50]], opts)).toBe(0);
+    const asOf = "2026-07-09T23:59:59";
+    expect(() => polymarketFee(0.5, 100, { maker: true, rate: 0.03, asOf })).toThrow(/before/);
+    expect(polymarketFee(0.5, 100, { rate: 0.03, asOf })).toBe(0.75);
+  });
+
+  it("still validates inputs for maker fees", () => {
+    expect(() => polymarketFee(0.5, 100, { maker: true, rate: -0.03 })).toThrow(/rate/);
+    expect(() => polymarketFee(0.5, -1, { maker: true, rate: 0.03 })).toThrow(/shares/);
   });
 
   it("prefers the market's own rate", () => {

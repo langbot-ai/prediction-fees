@@ -16,7 +16,7 @@ export const VERSION = "0.2.0";
 
 /** A price, size or rate: a number, or a decimal string such as "0.07". */
 export type Num = number | string;
-/** A day to price at: a `Date` (read in UTC) or an ISO date / date-time string. */
+/** UTC schedule day. ISO timestamps without an offset are read as UTC. */
 export type AsOf = Date | string;
 /** One price level of an execution: `[price, size]`. */
 export type Level = readonly [Num, Num];
@@ -43,7 +43,7 @@ export interface PolymarketOptions {
   /** Maker fill (makers pay 0). */
   maker?: boolean;
   asOf?: AsOf;
-  /** The market's own coefficient (its `feeSchedule.rate`); replaces `category`. */
+  /** The market's `feeSchedule.rate` overrides the category for takers only. */
   rate?: Num;
 }
 
@@ -229,26 +229,29 @@ function roundFee(raw: Dec, venue: "kalshi" | "polymarket"): number {
 
 // --------------------------------------------------------------------------- dates
 
-const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+// Match Python's ISO subset. With whole-minute offsets, seconds cannot change the UTC day.
+const AS_OF_RE = /^(\d{4}-\d{2}-\d{2})(?:T((?:[01]\d|2[0-3]):[0-5]\d)(?::[0-5]\d(?:\.\d+)?)?(?:Z|([+-](?:[01]\d|2[0-3])):?([0-5]\d))?)?$/;
+
+function utcDay(d: Date): string {
+  const year = d.getUTCFullYear();
+  if (!(year >= 1 && year <= 9999)) throw new FeeError("asOf is an invalid Date");
+  return d.toISOString().slice(0, 10);
+}
 
 function day(asOf: AsOf | undefined): string | undefined {
   if (asOf === undefined) return undefined;
-  if (asOf instanceof Date) {
-    if (Number.isNaN(asOf.getTime())) throw new FeeError("asOf is an invalid Date");
-    return asOf.toISOString().slice(0, 10);
-  }
-  if (typeof asOf === "string") {
-    const s = asOf.trim();
-    if (DAY_RE.test(s)) {
-      const d = new Date(`${s}T00:00:00Z`);
-      if (!Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s) return s;
-    } else if (/^\d{4}-\d{2}-\d{2}T/.test(s)) {
-      const d = new Date(s);
-      if (!Number.isNaN(d.getTime())) return d.toISOString().slice(0, 10);
-    }
+  if (asOf instanceof Date) return utcDay(asOf);
+  if (typeof asOf !== "string") throw new TypeError(`asOf must be a Date or an ISO string, not ${typeof asOf}`);
+
+  const match = AS_OF_RE.exec(asOf.trim());
+  if (!match) throw new FeeError(`asOf is not an ISO date: ${JSON.stringify(asOf)}`);
+  const [, date, time, offsetHour, offsetMinute] = match;
+  // Date can normalize November 31 to December 1. Check the written day before shifting it.
+  if (utcDay(new Date(`${date}T00:00:00Z`)) !== date) {
     throw new FeeError(`asOf is not an ISO date: ${JSON.stringify(asOf)}`);
   }
-  throw new TypeError(`asOf must be a Date or an ISO string, not ${typeof asOf}`);
+  if (offsetHour === undefined) return date;
+  return utcDay(new Date(`${date}T${time}${offsetHour}:${offsetMinute}`));
 }
 
 function entry<V extends "kalshi" | "polymarket">(
@@ -262,7 +265,8 @@ function entry<V extends "kalshi" | "polymarket">(
   for (const e of schedule) if (e.effective <= d) chosen = e;
   if (!chosen) {
     throw new FeeError(
-      `no ${venue} fee schedule is tabulated before ${schedule[0]!.effective} (asked for ${d}); pass rate to price an earlier trade`,
+      `no ${venue} fee schedule is tabulated before ${schedule[0]!.effective} (asked for ${d})` +
+        (venue === "kalshi" ? "; pass rate to price an earlier trade" : ""),
     );
   }
   return chosen;
@@ -348,13 +352,14 @@ export function polymarketRate(category: string, opts: { maker?: boolean; asOf?:
 
 /**
  * Polymarket's fee in USDC on one execution over `[price, shares]` levels, rounded to 5 decimals
- * (down: anything below 0.00001 USDC is 0). Give the market's own `rate` (its `feeSchedule.rate`;
- * older sports markets carry 0.03) or its `category`.
+ * (down: anything below 0.00001 USDC is 0). The market's `rate` overrides the category for takers.
+ * Makers always use the scheduled maker rate.
  */
 export function polymarketFeeLevels(levels: Iterable<Level>, opts: PolymarketOptions = {}): number {
   let rate: Dec;
-  if (opts.rate !== undefined) rate = nonNegative(opts.rate, "rate");
-  else if (opts.maker) rate = parse(entry("polymarket", opts.asOf).maker, "rate");
+  const takerRate = opts.rate === undefined ? undefined : nonNegative(opts.rate, "rate");
+  if (opts.maker) rate = parse(entry("polymarket", opts.asOf).maker, "rate");
+  else if (takerRate !== undefined) rate = takerRate;
   else if (opts.category === undefined) {
     throw new FeeError("polymarket fees depend on the market category: pass category or rate");
   } else rate = polymarketRateDec(opts.category, false, opts.asOf);

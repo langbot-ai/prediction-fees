@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 from collections.abc import Iterable, Mapping
 from datetime import date, datetime, timezone
 from decimal import ROUND_CEILING, ROUND_FLOOR, Context, Decimal
@@ -97,6 +98,16 @@ def _rate(value: Number, name: str = "rate") -> Decimal:
     return r
 
 
+# Use the same ISO subset across Python versions and TypeScript. Only hours and
+# minutes affect the UTC day because offsets have whole-minute precision.
+_AS_OF = re.compile(
+    r"(\d{4}-\d{2}-\d{2})"
+    r"(?:T((?:[01]\d|2[0-3]):[0-5]\d)(?::[0-5]\d(?:\.\d+)?)?"
+    r"(?:Z|([+-](?:[01]\d|2[0-3])):?([0-5]\d))?)?",
+    re.ASCII,
+)
+
+
 def _day(as_of: AsOf) -> date | None:
     if as_of is None:
         return None
@@ -107,12 +118,16 @@ def _day(as_of: AsOf) -> date | None:
     if isinstance(as_of, date):
         return as_of
     if isinstance(as_of, str):
-        s = as_of.strip()
+        match = _AS_OF.fullmatch(as_of.strip())
+        if not match:
+            raise FeeError(f"as_of is not an ISO date: {as_of!r}")
+        day, time, offset_hour, offset_minute = match.groups()
         try:
-            if len(s) == 10:
-                return date.fromisoformat(s)
-            return _day(datetime.fromisoformat(s.replace("Z", "+00:00")))
-        except ValueError as exc:
+            if offset_hour is None:
+                return date.fromisoformat(day)
+            stamp = datetime.fromisoformat(f"{day}T{time}{offset_hour}:{offset_minute}")
+            return stamp.astimezone(timezone.utc).date()
+        except (ValueError, OverflowError) as exc:
             raise FeeError(f"as_of is not an ISO date: {as_of!r}") from exc
     raise TypeError(
         f"as_of must be a date, datetime, ISO string or None, not {type(as_of).__name__}"
@@ -131,8 +146,8 @@ def _entry(venue: str, as_of: AsOf) -> Mapping[str, Any]:
     if chosen is None:
         first = schedule[0]["effective"]
         raise FeeError(
-            f"no {venue} fee schedule is tabulated before {first} (asked for {day.isoformat()}); "
-            "pass rate= to price an earlier trade"
+            f"no {venue} fee schedule is tabulated before {first} (asked for {day.isoformat()})"
+            + ("; pass rate= to price an earlier trade" if venue == "kalshi" else "")
         )
     return chosen
 
@@ -328,12 +343,13 @@ def polymarket_fee_levels(
     rate: Number | None = None,
 ) -> Decimal:
     """Polymarket's fee in USDC on one execution over ``(price, shares)`` levels, rounded to 5
-    decimals (down: anything below 0.00001 USDC is 0). Give the market's own coefficient as
-    ``rate`` (its ``feeSchedule.rate``; older sports markets carry 0.03) or its ``category``."""
-    if rate is not None:
-        r = _rate(rate)
-    elif maker:
+    decimals (down: anything below 0.00001 USDC is 0). The market's ``rate`` overrides the
+    category for takers. Makers always use the scheduled maker rate."""
+    taker_rate = _rate(rate) if rate is not None else None
+    if maker:
         r = Decimal(_entry("polymarket", as_of)["maker"])
+    elif taker_rate is not None:
+        r = taker_rate
     elif category is None:
         raise FeeError("polymarket fees depend on the market category: pass category= or rate=")
     else:
